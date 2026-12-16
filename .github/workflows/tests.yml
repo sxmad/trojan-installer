@@ -22,6 +22,7 @@ jobs:
       - name: Installer and failure-path regressions
         run: |
           bash tests/test_installer.sh
+          python3 tests/test_passwords.py
           python3 tests/test_webroot.py
       - name: Resolve the live official stable release
         shell: bash

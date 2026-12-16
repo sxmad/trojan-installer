@@ -5,7 +5,7 @@ IFS=$'\n\t'
 umask 077
 
 readonly SCRIPT_NAME="trojan-installer"
-readonly SCRIPT_VERSION="2026-10-18.5"
+readonly SCRIPT_VERSION="2026-12-16.1"
 readonly VERIFIED_TROJAN_VERSION="1.16.0"
 readonly VERIFIED_TROJAN_SHA256="daad1ab6edd3f89066c5e1f42c6618b2f8cb59b7ba375dfb043d0c62c9e254ea"
 readonly RELEASE_API="https://api.github.com/repos/trojan-gfw/trojan/releases"
@@ -36,6 +36,12 @@ EMAIL=""
 ACME_WEBROOT=""
 PASSWORD=""
 PASSWORD_FROM_STDIN=0
+PASSWORD_FILE=""
+ADD_PASS=""
+SHORT_FORM=0
+UNATTENDED=0
+GENERATED_PASSWORD=""
+declare -a PASSWORDS=()
 YES=0
 KEEP_CREDENTIALS=0
 REQUESTED_TROJAN_VERSION="latest"
@@ -85,7 +91,10 @@ usage() {
 Trojan-GFW clean installer
 
 Usage:
+  install.sh DOMAIN EMAIL  [--add-pass OLD1,OLD2]
   install.sh [install] [options]
+  install.sh add-password [--add-pass LIST | --password-file PATH | --password-stdin]
+  install.sh passwords [--domain DOMAIN]    Refresh connection links and QR codes
   install.sh update [--version latest|vX.Y.Z]
   install.sh uninstall [--yes]
   install.sh start | stop | restart | status
@@ -96,7 +105,11 @@ Install options:
   --acme-webroot DIR    Use an existing HTTP website for issuance and renewal
   --port PORT           Trojan TCP port (default: 443; e.g. 8443)
   --no-bbr              Leave existing TCP congestion-control settings unchanged
-  --password-stdin      Read a custom 12-128-character password from stdin
+  --add-pass LIST       Comma-separated passwords (6-128 characters each)
+  --non-interactive     Exit instead of waiting for input (automatic in short form)
+  --password-stdin      Read one password from stdin (6-128 URL-safe characters)
+  --password-file PATH  Import one password per line
+                        Install also creates a random 16-character password
   --version VERSION     latest (default), or an official stable version vX.Y.Z
   --no-page             Do not create the local HTTPS fallback page
   --yes                 Do not ask before replacing an existing installation
@@ -112,18 +125,37 @@ EOF
 
 parse_args() {
   local arg
+  if (($# >= 2)) && [[ "$1" == *.* && "$1" != -* && "$2" == *@* ]]; then
+    DOMAIN="${1,,}"
+    EMAIL="$2"
+    SHORT_FORM=1
+    UNATTENDED=1
+    shift 2
+  fi
   while (($#)); do
     arg="$1"
     case "${arg}" in
       install) ACTION=install ;;
       update) ACTION=update ;;
       uninstall|remove) ACTION=uninstall ;;
-      start|stop|restart|status) ACTION="${arg}" ;;
+      add-password|passwords|start|stop|restart|status) ACTION="${arg}" ;;
       --domain) (($# >= 2)) || die "--domain 需要参数。"; DOMAIN="$2"; shift ;;
       --email) (($# >= 2)) || die "--email 需要参数。"; EMAIL="$2"; shift ;;
       --acme-webroot) (($# >= 2)) && [[ -n "$2" ]] || die "--acme-webroot 需要非空目录。"; ACME_WEBROOT="$2"; shift ;;
       --port) (($# >= 2)) || die "--port 需要参数。"; PORT="$2"; shift ;;
       --no-bbr) ENABLE_BBR=0 ;;
+      --non-interactive) UNATTENDED=1 ;;
+      --add-pass)
+        (($# >= 2)) && [[ -n "$2" && "$2" != ,* && "$2" != *, && "$2" != *,,* &&
+          "$2" != *$'\n'* && "$2" != *$'\r'* ]] || die "--add-pass 需要英文逗号分隔的非空密码。"
+        ADD_PASS+="${ADD_PASS:+,}$2"
+        shift
+        ;;
+      --password-file)
+        (($# >= 2)) && [[ -n "$2" ]] || die "--password-file 需要文件路径。"
+        PASSWORD_FILE="$2"
+        shift
+        ;;
       --password-stdin) PASSWORD_FROM_STDIN=1 ;;
       --version) (($# >= 2)) || die "--version 需要参数。"; REQUESTED_TROJAN_VERSION="$2"; shift ;;
       --no-page|--no-masquerade) STATIC_PAGE=0 ;;
@@ -139,6 +171,7 @@ parse_args() {
 collect_identity() {
   DOMAIN="${DOMAIN,,}"
   [[ -n "${DOMAIN}" && -n "${EMAIL}" ]] && return 0
+  (( ! UNATTENDED )) || die "请同时提供域名和邮箱。"
   local fd=0
   if (( PASSWORD_FROM_STDIN )); then
     if ! { exec {fd}</dev/tty; } 2>/dev/null; then
@@ -159,6 +192,7 @@ collect_identity() {
 
 valid_domain() {
   local name="$1" label labels=()
+  [[ "$name" != *$'\n'* && "$name" != *$'\r'* ]] || return 1
   [[ "${name}" != .* && "${name}" != *. && "${name}" != *..* ]] || return 1
   ((${#name} <= 220)) || return 1
   IFS='.' read -r -a labels <<<"${name}"
@@ -183,14 +217,7 @@ validate_inputs() {
   validate_identity
   validate_port
   validate_requested_version
-  if (( PASSWORD_FROM_STDIN )); then
-    IFS= read -r PASSWORD || die "未从标准输入读取到密码，已取消。"
-    [[ -n "${PASSWORD}" ]] || die "指定的密码不能为空；已取消，未生成替代密码。"
-  fi
-  if [[ -z "${PASSWORD}" ]]; then
-    PASSWORD="$(openssl rand -hex 8)"
-  fi
-  [[ "${PASSWORD}" =~ ^[A-Za-z0-9._-]{12,128}$ ]] || die "密码必须为 12-128 位，只能包含字母、数字、点、下划线或短横线。"
+  collect_passwords
 }
 
 validate_requested_version() {
@@ -366,8 +393,9 @@ backup_existing() {
 confirm_existing() {
   [[ -e "${CONFIG_FILE}" || -e "${BINARY}" || -e "/etc/systemd/system/${SERVICE}" ]] || return 0
   ((YES)) && return 0
+  (( ! UNATTENDED )) || die "检测到已有 Trojan 文件，请检查是否为未完成的安装，确认备份后可用 --yes 重装。"
   local answer
-  read -r -p "检测到已有 Trojan 安装，备份后覆盖？[y/N] " answer || die "已取消。"
+  read -r -p "检测到已有 Trojan 安装，备份后覆盖？[y/N] " answer </dev/tty || die "已取消。"
   [[ "${answer}" =~ ^[Yy]$ ]] || die "已取消。"
 }
 
@@ -523,6 +551,13 @@ EOF
 }
 
 render_config() {
+  local passwords
+  if ((${#PASSWORDS[@]})); then
+    printf -v passwords '"%s", ' "${PASSWORDS[@]}"
+    passwords="${passwords%, }"
+  else
+    passwords="\"$PASSWORD\""
+  fi
   cat <<EOF
 {
     "run_type": "server",
@@ -530,7 +565,7 @@ render_config() {
     "local_port": ${PORT},
     "remote_addr": "127.0.0.1",
     "remote_port": ${FALLBACK_PORT},
-    "password": ["${PASSWORD}"],
+    "password": [${passwords}],
     "log_level": 1,
     "ssl": {
         "cert": "${CERT_FILE}",
@@ -657,7 +692,7 @@ obtain_certificate_locked() {
     fi
     status=0
     if [[ "${acme_action}" == renew ]]; then
-      run_lego --path "${LEGO_DIR}" --domains "${DOMAIN}" --http renew --days 30 >"${log}" 2>&1 || status=$?
+      run_lego --path "${LEGO_DIR}" --email "${EMAIL}" --domains "${DOMAIN}" --http renew --days 30 >"${log}" 2>&1 || status=$?
     else
       run_lego --accept-tos --path "${LEGO_DIR}" --email "${EMAIL}" \
         --domains "${DOMAIN}" --http run >"${log}" 2>&1 || status=$?
@@ -688,7 +723,9 @@ obtain_certificate_locked() {
       die "证书申请连续失败 3 次，安装已中断。"
     fi
     local answer
-    if [[ -t 0 ]]; then
+    if ((UNATTENDED)) && grep -Eiq 'badNonce|temporar(il)?y unavailable|serverInternal|connection reset' "$log"; then
+      answer=1
+    elif (( ! UNATTENDED )) && [[ -t 0 ]]; then
       read -r -p "证书申请失败，请先检查并处理上面的错误。1. 重试  2. 中断: " answer || answer=2
     else
       answer=2
@@ -700,7 +737,7 @@ obtain_certificate_locked() {
 
 render_renewal_script() {
   printf '#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n'
-  printf '%s=%q\n' domain "${DOMAIN}" lego_dir "${LEGO_DIR}" \
+  printf '%s=%q\n' domain "${DOMAIN}" email "${EMAIL}" lego_dir "${LEGO_DIR}" \
     cert_file "${CERT_FILE}" key_file "${KEY_FILE}" lego_bin "${LEGO_BIN}" \
     config_file "${CONFIG_FILE}" trojan_bin "${BINARY}" \
     pending_file "${STATE_DIR}/certificate-reload.pending" \
@@ -731,7 +768,7 @@ if ! valid_pair 2592000; then
       mkdir -p -- "${acme_webroot}/.well-known/acme-challenge"
       http_args+=(--http.webroot "${acme_webroot}")
     fi
-    timeout 180s "${lego_bin}" --path "${lego_dir}" --domains "${domain}" "${http_args[@]}" renew --days 30
+    timeout 180s "${lego_bin}" --path "${lego_dir}" --email "${email}" --domains "${domain}" "${http_args[@]}" renew --days 30
   )
 fi
 valid_pair 0 || { echo 'trojan-cert-renew: invalid certificate/key; keeping deployed files' >&2; exit 1; }
@@ -941,39 +978,236 @@ EOF
   info "本机 Trojan TLS、认证、SOCKS 和 Google HTTP 204 自测通过。"
 )
 
-connection_uri() {
-  local encoded
-  encoded="$(python3 - "${PASSWORD}" <<'PY'
-import sys, urllib.parse
-print(urllib.parse.quote(sys.argv[1], safe=''))
-PY
-)"
-  printf 'trojan://%s@%s:%s?peer=%s&allowInsecure=0#trojan\n' "${encoded}" "${DOMAIN}" "${PORT}" "${DOMAIN}"
+installed_passwords() {
+  python3 - "$CONFIG_FILE" <<'PYJSON'
+import json, re, sys
+with open(sys.argv[1]) as stream:
+    config = json.load(stream)
+values = config.get("password")
+if config.get("run_type") != "server" or not isinstance(values, list) or not values:
+    raise SystemExit("缺少 Trojan 服务端 password 数组。")
+for value in values:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]{6,128}", value):
+        raise SystemExit("原密码格式不受支持。")
+    print(value)
+PYJSON
 }
 
-print_connection() {
-  local uri out="/root/trojan-${DOMAIN}.txt" png="/root/trojan-${DOMAIN}.png"
-  uri="$(connection_uri)"
-  printf 'Trojan\nDomain: %s\nPort: %s (TCP)\nPassword: %s\nSNI/Peer: %s\nURI: %s\n' "${DOMAIN}" "${PORT}" "${PASSWORD}" "${DOMAIN}" "${uri}" >"${out}"
-  chmod 0600 "${out}"
-  info ""
-  info "Trojan 安装、本机 HTTPS 页面和代理自测通过。"
-  warn "公网客户端连通性仍需在 Shadowrocket 中实际验证。"
-  info "域名: ${DOMAIN}"
-  info "端口: ${PORT}（TCP/TLS）"
-  ((STATIC_PAGE)) && info "静态页: https://${DOMAIN}:${PORT}/"
-  info "密码: ${PASSWORD}"
-  info "SNI/Peer: ${DOMAIN}"
-  info "Shadowrocket URI（可手动导入）："
-  info "${uri}"
-  if command -v qrencode >/dev/null 2>&1 && printf '%s' "${uri}" | qrencode -o "${png}" -m 1 -s 4; then
-    chmod 0600 "${png}"
-    info "二维码 PNG 已保存：${png}（权限 600）"
-    info "请放大下方终端二维码，用 Shadowrocket 扫描："
-    printf '%s' "${uri}" | qrencode -t UTF8 -m 1 || warn "终端二维码显示失败；PNG 和 URI 仍已保存。"
-  else
-    warn "二维码生成失败；URI 已保存到 ${out}。"
+validate_passwords() {
+  local LC_ALL=C value
+  local -A seen=()
+  PASSWORDS=()
+  for value in "$@"; do
+    value="${value%$'\r'}"
+    [[ -n "$value" ]] || die "指定的密码不能为空，已取消。"
+    [[ "$value" =~ ^[A-Za-z0-9._-]{6,128}$ ]] || die "密码须为 6–128 位，只允许字母、数字、点、下划线和短横线。"
+    [[ -z "${seen[$value]:-}" ]] || continue
+    seen[$value]=1
+    PASSWORDS+=("$value")
+  done
+  ((${#PASSWORDS[@]})) || die "指定的密码不能为空，已取消。"
+  PASSWORD="${PASSWORDS[0]}"
+}
+
+read_password_file() {
+  local path="$1" contents=""
+  local -a lines=()
+  [[ -f "$path" && -r "$path" ]] || die "无法读取密码文件：$path"
+  if IFS= read -r -d '' contents <"$path"; then die "密码文件含有 NUL 字符。"; fi
+  mapfile -t lines <<<"${contents%$'\n'}"
+  validate_passwords "${lines[@]}"
+}
+
+collect_passwords() {
+  local value="" saved generate=1
+  PASSWORDS=()
+  [[ -z "$ADD_PASS" || ( -z "$PASSWORD_FILE" && "$PASSWORD_FROM_STDIN" == 0 ) ]] &&
+    [[ -z "$PASSWORD_FILE" || "$PASSWORD_FROM_STDIN" == 0 ]] ||
+    die "请只选择一种密码输入方式。"
+  if [[ -n "$PASSWORD_FILE" ]]; then
+    read_password_file "$PASSWORD_FILE"
+  elif ((PASSWORD_FROM_STDIN)); then
+    IFS= read -rs value || [[ -n "$value" ]] || die "未从标准输入读取到密码。"
+    validate_passwords "$value"
+  elif [[ -n "$ADD_PASS" ]]; then
+    local -a values
+    IFS=, read -ra values <<<"$ADD_PASS"
+    validate_passwords "${values[@]}"
   fi
+  if [[ "$ACTION" == add-password ]]; then
+    ((${#PASSWORDS[@]})) || die "请用 --add-pass、--password-file 或 --password-stdin 提供密码。"
+    generate=0
+  elif ((${#PASSWORDS[@]} == 0)) && [[ -n "$PASSWORD" ]]; then
+    validate_passwords "$PASSWORD"
+    generate=0
+  elif ((${#PASSWORDS[@]} == 0)) && [[ -s "$CONFIG_FILE" && -f "$STATE_FILE" ]]; then
+    saved="$(installed_passwords)" || die "无法安全读取原密码，请检查 $CONFIG_FILE 或显式提供密码文件。"
+    mapfile -t PASSWORDS <<<"$saved"
+    validate_passwords "${PASSWORDS[@]}"
+    info "已沿用原配置中的 ${#PASSWORDS[@]} 个密码。"
+    generate=0
+  fi
+  # Keep the imported password first so existing clients and the self-test use it.
+  if ((generate)); then
+    GENERATED_PASSWORD="$(openssl rand -hex 8)"
+    validate_passwords "${PASSWORDS[@]}" "$GENERATED_PASSWORD"
+  fi
+  for value in "${PASSWORDS[@]}"; do
+    if ((${#value} < 12)); then
+      warn "已接受短密码，建议仅用于迁移。新密码建议使用随机长密码。"
+      break
+    fi
+  done
+}
+
+password_help() {
+  info "服务配置：$CONFIG_FILE"
+  info "密码位置：password 数组"
+  info "配置中的密码数：${#PASSWORDS[@]}"
+  local script="${BASH_SOURCE[0]:-}" cached="$STATE_DIR/install.sh"
+  if [[ -f "$script" && ! "$script" -ef "$cached" ]]; then
+    install -d -m 0700 "$STATE_DIR"
+    install -m 0700 -- "$script" "$cached.tmp.$$"
+    mv -f -- "$cached.tmp.$$" "$cached"
+  fi
+  if [[ -f "$cached" && -f "$script" ]]; then
+    info "追加密码：sudo bash $cached add-password --add-pass 'newPass1,newPass2'"
+    info "刷新所有二维码：sudo bash $cached passwords"
+  else
+    info "追加密码：curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh | sudo bash -s -- add-password --add-pass 'newPass1,newPass2'"
+    info "刷新二维码时将 add-password 及其参数换成 passwords。"
+  fi
+}
+
+restart_after_password_change() {
+  systemctl restart "$SERVICE" || return 1
+  local attempt
+  for ((attempt=0; attempt<10; attempt++)); do
+    sleep 1
+    if systemctl is-active --quiet "$SERVICE" && port_ready; then return 0; fi
+  done
+  return 1
+}
+
+add_password() (
+  require_root
+  [[ -f "$CONFIG_FILE" && ! -L "$CONFIG_FILE" && ! -L "$CONFIG_DIR" ]] || die "请检查已有服务配置 $CONFIG_FILE。"
+  collect_passwords
+  local existing active=0 backup work
+  local -a old=()
+  load_installed_port
+  existing="$(installed_passwords)" || die "无法识别现有密码配置，已取消。"
+  mapfile -t old <<<"$existing"
+  validate_passwords "${old[@]}" "${PASSWORDS[@]}"
+  if [[ "$(printf '%s\n' "${PASSWORDS[@]}")" == "$existing" ]]; then
+    info "密码已存在，已跳过。"
+    show_passwords
+    return 0
+  fi
+  case "$(systemctl is-active "$SERVICE")" in
+    active) active=1 ;;
+    inactive) info "服务已停止，密码在下次启动时生效。" ;;
+    *) die "服务状态异常，请先检查 $SERVICE。" ;;
+  esac
+  work="$(mktemp -d "$CONFIG_DIR/.passwords.XXXXXXXX")"
+  trap 'rm -rf -- "$work"' EXIT
+  install -d -m 0700 "$BACKUP_DIR"
+  backup="$(mktemp -d "$BACKUP_DIR/passwords.XXXXXXXX")"
+  cp -p -- "$CONFIG_FILE" "$backup/"
+  info "已备份原配置到 $backup"
+  printf '%s\n' "${PASSWORDS[@]}" | python3 -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    config = json.load(stream)
+config["password"] = sys.stdin.read().splitlines()
+print(json.dumps(config, indent=4, ensure_ascii=False))
+' "$CONFIG_FILE" >"$work/server.json"
+  chown root:trojan "$work/server.json"
+  chmod 0640 "$work/server.json"
+  "$BINARY" -t -c "$work/server.json" >/dev/null || die "Trojan 配置检查失败。"
+  mv -f -- "$work/server.json" "$CONFIG_FILE"
+  if ((active)) && ! restart_after_password_change; then
+    cp -p -- "$backup/server.json" "$work/old"
+    mv -f -- "$work/old" "$CONFIG_FILE"
+    restart_after_password_change || warn "请检查原服务：$SERVICE"
+    die "Trojan 重启失败，已恢复原配置。"
+  fi
+  info "密码已添加。"
+  show_passwords
+)
+
+connection_uri() {
+  local value="${1:-$PASSWORD}" suffix="${2:-}"
+  printf 'trojan://%s@%s:%s?peer=%s&allowInsecure=0#trojan%s\n' "$value" "$DOMAIN" "$PORT" "$DOMAIN" "$suffix"
+}
+
+export_connections() {
+  local base="/root/trojan-$DOMAIN" uri value suffix png index=0
+  local out="$base.txt" temp title
+  temp="$(mktemp "$out.XXXXXXXX")"
+  printf 'Trojan\nDomain: %s\nPort: %s (TCP)\nSNI: %s\n' "$DOMAIN" "$PORT" "$DOMAIN" >"$temp"
+  for value in "${PASSWORDS[@]}"; do
+    ((index+=1))
+    suffix=""
+    if ((index > 1)); then suffix="-$index"; fi
+    uri="$(connection_uri "$value" "$suffix")"
+    png="$base$suffix.png"
+    title="密码 $index"
+    if [[ "$value" == "$GENERATED_PASSWORD" ]]; then title+="（自动生成）"; fi
+    printf '\n%s\nPassword: %s\nURI: %s\n' "$title" "$value" "$uri" >>"$temp"
+    if [[ -t 1 ]]; then
+      printf '\n%s: %s\n%s\n' "$title" "$value" "$uri"
+      printf '%s' "$uri" | qrencode -t UTF8 -m 2 || warn "终端二维码显示失败。"
+    fi
+    rm -f -- "$png"
+    if printf '%s' "$uri" | qrencode -o "$png" -m 4 -s 6; then
+      chmod 0600 "$png"
+      info "$title 二维码：$png"
+    else
+      warn "二维码生成失败，可使用 $out 中的 URI。"
+    fi
+  done
+  # Remove obsolete numbered exports after a manual edit reduces the list.
+  for png in "$base"-[0-9]*.png; do
+    [[ -f "$png" ]] || continue
+    suffix="${png#"$base"-}"
+    suffix="${suffix%.png}"
+    if [[ "$suffix" =~ ^[1-9][0-9]{0,8}$ ]] && ((suffix > index)); then
+      rm -f -- "$png"
+    fi
+  done
+  mv -f -- "$temp" "$out"
+  info "全部密码和 Shadowrocket 链接：$out（权限 600）"
+  password_help
+}
+
+show_passwords() {
+  require_root
+  local saved
+  load_installed_port
+  saved="$(installed_passwords)" || die "无法读取 $CONFIG_FILE。"
+  mapfile -t PASSWORDS <<<"$saved"
+  validate_passwords "${PASSWORDS[@]}"
+  if [[ -z "$DOMAIN" && -f "$STATE_FILE" ]]; then
+    DOMAIN="$(sed -n 's/^domain=//p' "$STATE_FILE" | head -n1)"
+  fi
+  if [[ -z "$DOMAIN" && -f "$RENEW_SCRIPT" ]]; then
+    DOMAIN="$(sed -n 's/^domain=//p' "$RENEW_SCRIPT" | head -n1)"
+  fi
+  if ! valid_domain "$DOMAIN"; then
+    password_help
+    warn "无法识别已安装域名，可用 passwords --domain 域名 重新生成链接和二维码。"
+    return 0
+  fi
+  export_connections
+}
+
+
+print_connection() {
+  info "Trojan 本机自测通过，$DOMAIN TCP $PORT。"
+  ((STATIC_PAGE)) && info "静态页：https://$DOMAIN:$PORT/"
+  info "请放行 TCP 80 和 TCP $PORT，并在 Shadowrocket 验证公网连接。"
+  export_connections
 }
 
 install_trojan() {
@@ -983,7 +1217,7 @@ install_trojan() {
   validate_identity
   validate_port
   validate_requested_version
-  install_prerequisites
+  install_prerequisites </dev/null
   require_command curl; require_command openssl; require_command lego; require_command python3; require_command ss; require_command systemctl
   LEGO_BIN="$(command -v lego)"
   validate_inputs
@@ -1148,7 +1382,26 @@ service_action() { require_root; systemctl "${ACTION}" "${SERVICE}"; }
 
 main() {
   parse_args "$@"
+  if [[ -n "$ADD_PASS" && "$ACTION" != install && "$ACTION" != add-password ]]; then
+    die "--add-pass 仅可用于安装或追加密码。"
+  fi
+  if ((EUID == 0)) && [[ "$ACTION" != status ]]; then
+    require_command flock
+    exec 7>"/run/${SCRIPT_NAME}.lock"
+    flock -n 7 || die "此协议已有管理操作正在执行。"
+  fi
+  if [[ "$ACTION" == install && -f "$CONFIG_FILE" && "$YES" == 0 ]]; then
+    if [[ -n "$ADD_PASS" ]]; then
+      ACTION=add-password
+      DOMAIN=""
+    elif ((SHORT_FORM)) && [[ -z "$PASSWORD_FILE" && "$PASSWORD_FROM_STDIN" == 0 ]]; then
+      ACTION=passwords
+      DOMAIN=""
+    fi
+  fi
   case "${ACTION}" in
+    add-password) add_password ;;
+    passwords) show_passwords ;;
     install) install_trojan ;;
     update) update_trojan ;;
     uninstall) uninstall_trojan ;;
@@ -1157,6 +1410,6 @@ main() {
   esac
 }
 
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
   main "$@"
 fi

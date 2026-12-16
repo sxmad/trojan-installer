@@ -192,7 +192,7 @@ resolve_release
 
 
 class IssuanceTests(unittest.TestCase):
-    def issue(self, failure_log, succeed_on=0):
+    def issue(self, failure_log, succeed_on=0, unattended=False):
         with tempfile.TemporaryDirectory(prefix="trojan-issuance-test-") as work:
             base = Path(work)
             (base / "failure.log").write_text(failure_log)
@@ -201,13 +201,14 @@ class IssuanceTests(unittest.TestCase):
                                     f"readonly LEGO_DIR={shlex.quote(str(base / 'lego'))}")
             source = source.replace('/run/lock/trojan-cert-renew.lock', str(base / 'acme.lock'))
             # Exercise interactive retry choices without requiring a terminal in CI.
-            source = source.replace('if [[ -t 0 ]]; then', 'if true; then')
+            source = source.replace('[[ -t 0 ]]', 'true')
             fixture = base / "installer.sh"
             fixture.write_text(source)
             result = subprocess.run([
                 "bash", "-c", r'''source "$1"
 DOMAIN=example.com
 EMAIL=admin@example.com
+UNATTENDED="$2"
 PORT=8443
 LEGO_BIN=lego
 install() { mkdir -p "$LEGO_DIR"; }
@@ -228,7 +229,7 @@ timeout() {
   return 1
 }
 obtain_certificate
-''', "test", str(fixture),
+''', "test", str(fixture), str(int(unattended)),
             ], input="1\n1\n1\n", text=True, capture_output=True,
                 env=dict(os.environ, TEST_WORK=work, SUCCEED_ON=str(succeed_on)))
             self.assertTrue((base / "calls").exists(), result.stdout + result.stderr)
@@ -261,6 +262,14 @@ obtain_certificate
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
         self.assertIn("CERT_DEPLOYED", result.stdout)
+
+    def test_unattended_only_retries_transient_errors(self):
+        result, calls = self.issue("badNonce", succeed_on=2, unattended=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 2)
+        result, calls = self.issue("unknown failure", unattended=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 1)
 
     def test_unknown_failures_keep_the_retry_limit(self):
         result, calls = self.issue("unexpected ACME failure\n")

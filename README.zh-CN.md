@@ -4,29 +4,29 @@
 
 面向 Google Cloud x86_64 Debian/Ubuntu VM 的 Trojan-GFW 安装器，生成 Shadowrocket 可导入的链接和二维码。默认使用 **TCP 443**，可指定 **TCP 8443**；证书签发和续期统一使用 **HTTP-01 / TCP 80**。
 
-安装器修订号：`2026-10-18.5`。
+安装器修订号：`2026-12-16.1`。
 
 ## 安装
 
-先将 `trojan.example.com` 的 A 记录指向 VM 的静态公网 IPv4，填写自己的域名和邮箱。以下命令获取 `main` 分支的安装器；`--version` 选择的是 Trojan 核心版本，与安装器版本不同。
-
-### 一键安装
-
-与 HY2 一样，一条命令完成下载和安装。普通用户通过 `sudo` 运行，无需先执行 `sudo -i`。下面使用 **8443**，执行前放行 **TCP 80 和 TCP 8443**，并确保端口未被其他服务占用：
+将域名 A 记录指向 VM，放行 TCP 80 和 TCP 443。替换域名、邮箱及示例密码。
 
 ```bash
-sudo bash -c 'bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-  https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh) install \
-  --domain trojan.example.com \
-  --email you@example.com \
-  --port 8443'
+curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh | sudo bash -s -- trojan.example.com you@example.com --add-pass "001234,abc789"
 ```
 
-每个参数单独一行，修改域名、邮箱和端口即可。续行反斜杠 `\` 必须是该行最后一个字符，后面不能有空格或注释；请保留首尾配对的单引号。
+`--add-pass` 接受一个或多个旧密码，用英文逗号分隔。新装会额外生成 16 位随机密码，省略参数则只生成随机密码。自定义端口可在末尾加 `--port 8443`，同时放行 TCP 8443。
 
-省略 `--port 8443` 即使用默认 **443**，对应放行 TCP 80 和 TCP 443。默认尝试启用系统 BBR；需要跳过时，在末尾单引号之前追加 `--no-bbr`。安装成功后直接输出 Shadowrocket 链接和二维码。
+### 追加密码和查看二维码
 
-`--tlsv1.2` 指定下载连接的最低 TLS 版本，仍允许协商 TLS 1.3；它不控制 Trojan 或 Shadowrocket 的 TLS 版本。
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh | sudo bash -s -- add-password --add-pass "xyz789"
+```
+
+将 `add-password --add-pass "xyz789"` 换成 `passwords` 可刷新全部链接和二维码。每个密码都有独立的 PNG，汇总文件为 `/root/trojan-域名.txt`，权限 600。导入多个密码可用 `--password-file /root/旧密码文件`，每行一个，文件权限设为 600。`--add-pass` 明文参数可能出现在命令历史和进程列表中。重复执行简写命令会追加去重，省略密码时只刷新二维码。
+
+`add-password` 自动备份、去重，服务启动失败时尝试恢复原配置。重装本安装器管理的服务时省略密码会沿用列表，显式传入会用导入的密码和新随机密码替换列表。
+
+可编辑 `/etc/trojan/server.json` 的 `password` 数组。密码须用双引号包裹，保留前导零。手工修改后执行 `sudo systemctl restart trojan`，再用 `passwords` 刷新二维码。`add-password` 会自动重启运行中的 Trojan。
 
 ### 下载后安装
 
@@ -82,7 +82,7 @@ HTTP-01 的公网验证端口固定为 80，不能随 Trojan 改成 8443。TCP 8
 | `--email EMAIL` | 无默认值；缺少时询问 ACME 邮箱。 |
 | `--port PORT` | 默认 443；支持 1–65535，但保留 80 给 HTTP-01、18080 给本地回落。配置、URI、二维码和自测同步使用此端口。 |
 | `--no-bbr` | 跳过 BBR 配置，保留已有系统设置；不是强制关闭已启用的 BBR。 |
-| `--password-stdin` | 从标准输入读取 12–128 位密码，允许字母、数字、`.`、`_`、`-`；否则生成 16 位随机十六进制密码。 |
+| `--password-stdin` | 从标准输入读取 6–128 位密码，允许字母、数字、`.`、`_`、`-`；另生成 16 位随机十六进制密码。 |
 | `--version VERSION` | 默认 `latest`，查询官方最新稳定版；也可指定 `vX.Y.Z`，例如 `v1.16.0`。不接受预发布版。 |
 | `--no-page` | 不生成 `asdfq` 首页，仍保留本地回落服务和代理自测。 |
 | `--yes` / `-y` | 跳过覆盖已有安装的确认。 |
@@ -147,7 +147,7 @@ bash /root/trojan-install.sh update
 
 `update` 默认查询最新稳定版，再备份并替换核心，保留现有配置、密码和端口；运行中的服务会重启，原先停止的保持停止。也可执行 `bash /root/trojan-install.sh update --version v1.16.0` 指定版本。**它不会更新安装器本身或已安装的续期脚本；若上游没有新发布，核心版本不会提高。**
 
-从旧 TLS-ALPN-01 安装迁移此修复时，先开放 TCP 80，再重新下载新脚本执行 `install`（按需加 `--port 8443`）。重装会备份现有配置，默认生成新密码和二维码；需要沿用密码时使用 `--password-stdin`。证书仍有效时会复用本地 lego 证书，之后由新 HTTP-01 续期任务管理。安装失败会尝试恢复原配置和服务。
+从旧 TLS-ALPN-01 安装迁移此修复时，先开放 TCP 80，再重新下载新脚本执行 `install`（按需加 `--port 8443`）。重装会备份现有配置。证书仍有效时会复用本地 lego 证书，之后由新 HTTP-01 续期任务管理。安装失败会尝试恢复原配置和服务。
 
 ## 长期运行与内存
 
@@ -190,24 +190,6 @@ Trojan TCP 443 可与 HY2 UDP 443 或 UDP 8443 共存。新版 HY2 改用 TCP 80
 ### 换 VM 保留密码
 
 保持原域名/SNI、TCP 端口和密码，把 A 记录改到新 VM 并申请有效证书。客户端使用域名时通常无需改配置；DNS 缓存与现有连接仍可能导致短暂中断。新 VM 需放行 TCP 80 和所选 Trojan 端口。
-
-```bash
-sudo bash -c '
-set -e
-IFS= read -r -s -p "原 Trojan 密码: " trojan_password
-printf "\n"
-[[ -n "$trojan_password" ]] || exit 1
-printf "%s\n" "$trojan_password" |
-  bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-    https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh) install \
-    --domain trojan.example.com \
-    --email you@example.com \
-    --port 443 \
-    --password-stdin
-'
-```
-
-显式密码为空时拒绝安装，不会替换成随机密码；未指定 `--password-stdin` 的安装/重装仍会生成新密码。
 
 ## 排错
 
@@ -270,6 +252,6 @@ MIT
 
 配置现有网站，让 `http://你的域名/.well-known/acme-challenge/TOKEN` 对应 `/实际网站目录/.well-known/acme-challenge/TOKEN`，然后在安装命令中增加 `--acme-webroot /实际网站目录`。目录必须存在且为绝对路径；脚本不会猜测 `/var/www/html`、修改网站配置或停止网站。公网 TCP 80 仍须放行。已有站点可能重定向或拒绝新域名，不能仅凭目录存在就认定可用。
 
-签发和以后自动续期都会使用此目录，不能安装后删除验证路径。仅新建的公开验证文件使用可读权限，不修改已有网站目录权限；ACME 账号和私钥仍保存在私有目录。`update` 不会改证书模式；更改模式需重新安装，要保留客户端配置时必须传入原密码。
+签发和以后自动续期都会使用此目录，不能安装后删除验证路径。仅新建的公开验证文件使用可读权限，不修改已有网站目录权限；ACME 账号和私钥仍保存在私有目录。`update` 不会改证书模式；更改模式需重新安装。已有本安装器的状态文件时，省略密码即可沿用原列表。
 
 参考[已有网站与失败重试说明](https://github.com/sxmad/mofatizi-installer/blob/main/README.zh-CN.md#tcp-80-已有网站时)。不要只临时停止 Web 服务完成安装，否则以后自动续期仍会遇到端口冲突。

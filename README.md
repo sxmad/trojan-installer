@@ -4,29 +4,29 @@
 
 Trojan-GFW installer for x86_64 Debian/Ubuntu Google Cloud VMs, with Shadowrocket URI and QR output. The default listener is **TCP 443**, configurable to **TCP 8443** or another port. Certificate issuance and renewal use **HTTP-01 on TCP 80**.
 
-Installer revision: `2026-10-18.5`.
+Installer revision: `2026-12-16.1`.
 
 ## Installation
 
-First point your domain A record at the VM's static public IPv4 and supply your own domain and email. The commands below fetch the installer from `main`; `--version` selects the Trojan core, independently of the installer revision.
-
-### One-command installation
-
-Like HY2, download and install with one command. A regular user can run it through `sudo` without first entering a root shell. This example uses **8443**: allow inbound **TCP 80 and TCP 8443** and ensure those ports are not occupied by other services:
+Point your domain A record at the VM. Allow TCP 80 and TCP 443. Replace the domain, email and example passwords.
 
 ```bash
-sudo bash -c 'bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-  https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh) install \
-  --domain trojan.example.com \
-  --email you@example.com \
-  --port 8443'
+curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh | sudo bash -s -- trojan.example.com you@example.com --add-pass "001234,abc789"
 ```
 
-Each argument has its own line so you can edit the domain, email and port independently. Each continuation backslash `\` must be the last character on its line, with no trailing spaces or comments. Keep the matching opening and closing single quotes.
+Supply comma-separated passwords with `--add-pass`. A fresh install adds one new 16-character random password. Omit the option for a random password alone. For a custom port append `--port 8443` and allow TCP 8443.
 
-Omit `--port 8443` to use the default **443**, allowing TCP 80 and TCP 443 instead. Stock-kernel BBR is attempted by default; append `--no-bbr` before the closing single quote to skip it. A successful installation prints the Shadowrocket URI and QR code.
+### Add passwords and display QR codes
 
-`--tlsv1.2` sets the minimum TLS version for the download and still permits TLS 1.3. It does not configure Trojan or Shadowrocket TLS versions.
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh | sudo bash -s -- add-password --add-pass "xyz789"
+```
+
+Change `add-password --add-pass "xyz789"` to `passwords` to refresh all URIs and QR codes. Each password gets a separate PNG. The text export is `/root/trojan-DOMAIN.txt` (mode 600). To import multiple passwords use `--password-file /root/passwords`, one per line, mode 600. Command-line passwords may appear in shell history and process listings. Repeating the short command adds missing entries or refreshes QR codes when no passwords are given.
+
+`add-password` backs up the current config, skips duplicates and attempts rollback on startup failure. Managed reinstalls reuse the list when credentials are omitted. Explicit input replaces the list with imported passwords plus a random one.
+
+Edit the `password` array in `/etc/trojan/server.json`. Quote each entry to preserve leading zeros. After manual changes run `sudo systemctl restart trojan` and refresh exports with `passwords`. The `add-password` command restarts an active Trojan service automatically.
 
 ### Download before installing
 
@@ -82,7 +82,7 @@ Requirements:
 | `--email EMAIL` | No default; prompt for the ACME account email if missing. |
 | `--port PORT` | Default 443; integer 1–65535, except 80 reserved for HTTP-01 and 18080 for fallback. Used consistently in config, URI, QR and self-tests. |
 | `--no-bbr` | Skip BBR setup; leave existing settings unchanged, including already enabled BBR. |
-| `--password-stdin` | Read 12–128 characters using letters, digits, `.`, `_`, `-`; otherwise generate 16 random hexadecimal characters. |
+| `--password-stdin` | Read 6–128 characters using letters, digits, `.`, `_`, `-`; also generate 16 random hexadecimal characters. |
 | `--version VERSION` | Default `latest` queries the official latest stable release. An explicit `vX.Y.Z`, such as `v1.16.0`, is also accepted. Prereleases are rejected. |
 | `--no-page` | Skip the `asdfq` index while retaining fallback service and proxy tests. |
 | `--yes` / `-y` | Skip the existing-install overwrite prompt. |
@@ -147,7 +147,7 @@ bash /root/trojan-install.sh update
 
 `update` queries the latest stable release, then backs up and replaces the core while preserving config, password and listener port. Running services restart; stopped services remain stopped. Use `bash /root/trojan-install.sh update --version v1.16.0` to select a version explicitly. **It does not update the installer itself or regenerate installed renewal scripts. Without a newer upstream release, the core version stays the same.**
 
-To migrate an old TLS-ALPN-01 installation, first allow TCP 80, download the revised installer and run `install` again (with `--port 8443` if needed). Reinstallation backs up the config and generates a new password and QR by default; use `--password-stdin` to keep your existing password. Still-valid lego certificates are reused and subsequently renewed by the new HTTP-01 timer. Failed installs attempt to restore previous config and service state.
+To migrate an old TLS-ALPN-01 installation, first allow TCP 80, download the revised installer and run `install` again (with `--port 8443` if needed). Reinstallation backs up the config. Still-valid lego certificates are reused and subsequently renewed by the new HTTP-01 timer. Failed installs attempt to restore previous config and service state.
 
 ## Long-running operation and memory
 
@@ -190,24 +190,6 @@ Older Hysteria deployments may still use TCP 443 for TLS-ALPN and their HTTPS pa
 ### Preserve a password when moving VMs
 
 Keep the original domain/SNI, TCP port and password; point the domain A record to the new VM and obtain a valid certificate there. Clients configured with the domain normally do not need editing. DNS caches and existing connections mean this is not a zero-interruption move. Allow TCP 80 and the selected Trojan port on the new VM.
-
-```bash
-sudo bash -c '
-set -e
-IFS= read -r -s -p "Original Trojan password: " trojan_password
-printf "\n"
-[[ -n "$trojan_password" ]] || exit 1
-printf "%s\n" "$trojan_password" |
-  bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-    https://raw.githubusercontent.com/sxmad/trojan-installer/main/install.sh) install \
-    --domain trojan.example.com \
-    --email you@example.com \
-    --port 443 \
-    --password-stdin
-'
-```
-
-An empty explicitly supplied password is rejected, never replaced with a random password. Without `--password-stdin`, a fresh install/reinstall generates a new password.
 
 ## Troubleshooting
 
@@ -274,7 +256,7 @@ sudo ss -ltnp 'sport = :80'
 
 Add `--acme-webroot /actual/website/root` to the install command only after the existing HTTP server serves `http://YOUR_DOMAIN/.well-known/acme-challenge/TOKEN` from `/actual/website/root/.well-known/acme-challenge/TOKEN`. The path must be an existing absolute directory; the installer does not guess `/var/www/html`, reconfigure a web server, or stop it. Public TCP 80 is still required. An existing virtual host can redirect or reject a new hostname, so an existing directory alone is insufficient.
 
-This mode is saved in the generated renewal script. Keep that directory, HTTP route and permissions working for future renewal. Only new public challenge files/directories use readable permissions; existing website permissions are not changed. ACME account/private key storage remains private. `update` does not retrofit certificate options; a configured reinstall is needed to change the certificate mode, with the original password if keeping clients unchanged.
+This mode is saved in the generated renewal script. Keep that directory, HTTP route and permissions working for future renewal. Only new public challenge files/directories use readable permissions; existing website permissions are not changed. ACME account/private key storage remains private. `update` does not retrofit certificate options; reinstall to change certificate mode. Omit password options to keep the list on a managed installation.
 
 See the [existing HTTP server and recovery guide](https://github.com/sxmad/mofatizi-installer#existing-http-server-on-port-80) for an Nginx example and recovery after an incomplete install. Do not temporarily stop a web server merely to pass installation: unattended renewal would hit the same conflict later.
 
