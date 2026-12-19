@@ -5,7 +5,7 @@ IFS=$'\n\t'
 umask 077
 
 readonly SCRIPT_NAME="trojan-installer"
-readonly SCRIPT_VERSION="2026-12-16.4"
+readonly SCRIPT_VERSION="2026-12-19.1"
 readonly VERIFIED_TROJAN_VERSION="1.16.0"
 readonly VERIFIED_TROJAN_SHA256="daad1ab6edd3f89066c5e1f42c6618b2f8cb59b7ba375dfb043d0c62c9e254ea"
 readonly RELEASE_API="https://api.github.com/repos/trojan-gfw/trojan/releases"
@@ -1172,8 +1172,8 @@ print(json.dumps(config, indent=4, ensure_ascii=False))
 )
 
 connection_uri() {
-  local value="${1:-$PASSWORD}" suffix="${2:-}"
-  printf 'trojan://%s@%s:%s?peer=%s&allowInsecure=0#trojan%s\n' "$value" "$DOMAIN" "$PORT" "$DOMAIN" "$suffix"
+  local value="${1:-$PASSWORD}"
+  printf 'trojan://%s@%s:%s?peer=%s&allowInsecure=0#%s\n' "$value" "$DOMAIN" "$PORT" "$DOMAIN" "$DOMAIN"
 }
 
 export_connections() {
@@ -1186,7 +1186,7 @@ export_connections() {
     ((index+=1))
     suffix=""
     if ((index > 1)); then suffix="-$index"; fi
-    uri="$(connection_uri "$value" "$suffix")"
+    uri="$(connection_uri "$value")"
     png="$base$suffix.png"
     title="密码 $index"
     if [[ "$value" == "$GENERATED_PASSWORD" ]]; then title+="（自动生成）"; fi

@@ -92,6 +92,7 @@ qrencode() { cat >"$2"; }
             png = Path(str(self.export) + suffix + ".png")
             self.assertEqual(png.stat().st_mode & 0o777, 0o600)
             self.assertIn(f"://{value}@proxy.example.com:8443", png.read_text())
+            self.assertEqual(png.read_text().partition("#")[2], "proxy.example.com")
             self.assertIn(png.read_text(), text_path.read_text())
         self.assertTrue((self.state / "install.sh").exists())
         self.install()

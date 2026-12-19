@@ -26,7 +26,7 @@ parse_args install --port 8443 --no-bbr
 validate_inputs
 [[ "${PORT}" == 8443 && "${ENABLE_BBR}" == 0 ]]
 render_config | python3 -c 'import json,sys; assert json.load(sys.stdin)["local_port"] == 8443'
-[[ "$(connection_uri)" == 'trojan://valid-password_16@example.com:8443?peer=example.com&allowInsecure=0#trojan' ]]
+[[ "$(connection_uri)" == 'trojan://valid-password_16@example.com:8443?peer=example.com&allowInsecure=0#example.com' ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "${work}"' EXIT
 printf '{"local_port":8443}\n' >"${work}/server.json"

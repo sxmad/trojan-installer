@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install
 
 - **Trojan** saves links in `/root/trojan-DOMAIN.txt`. To replace or remove passwords, edit the `password` string array in `/etc/trojan/server.json` and run `sudo systemctl restart trojan`.
 
-The terminal shows a link and QR code for each password. PNGs are stored next to the summary. Refresh the exports after manual edits.
+Links and QR codes use only the configured hostname as the node label (e.g. `hk0.mofatizi.com`). Each user has a separate PNG. Refresh the exports after manual edits.
 
 ## Checks and maintenance
 
@@ -198,7 +198,7 @@ Reinstallation and binary updates still restart services and can interrupt exist
 
 ## Shadowrocket and self-tests
 
-Success prints `trojan://password@domain:port?peer=domain&allowInsecure=0#trojan`, a terminal QR and `/root/trojan-domain.{txt,png}` (mode 600). Confirm type Trojan, the selected port, Peer/SNI equal to the domain, and certificate verification enabled.
+Success prints `trojan://password@domain:port?peer=domain&allowInsecure=0#domain`, a terminal QR and `/root/trojan-domain.{txt,png}` (mode 600). Confirm type Trojan, the selected port, Peer/SNI equal to the domain, and certificate verification enabled.
 
 Checks cover config parsing, the systemd main process owning the listener, local HTTPS fallback and Google `generate_204` returning 204 through a temporary Trojan client. The Python fallback binds only to `127.0.0.1:18080`; Trojan provides external TLS. Application UDP can be carried by Trojan while its client-to-server outer transport remains TCP/TLS.
 

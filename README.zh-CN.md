@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/trojan-installer/main/install
 
 - **Trojan** 的汇总文件为 `/root/trojan-域名.txt`。替换或删除密码时，编辑 `/etc/trojan/server.json` 的 `password` 字符串数组，执行 `sudo systemctl restart trojan`。
 
-终端会显示每个密码的链接和二维码，PNG 与汇总文件保存在同一目录。手动修改后请刷新二维码。
+链接和二维码的节点备注只用绑定域名（如 `hk0.mofatizi.com`），不加协议、端口或用户编号。不同用户的 PNG 分开保存，手动修改配置后请刷新。
 
 ## 自检与维护
 
@@ -198,7 +198,7 @@ systemctl start trojan-cert-renew.service
 
 ## Shadowrocket 与自测
 
-成功后输出 `trojan://密码@域名:端口?peer=域名&allowInsecure=0#trojan`、终端二维码及 `/root/trojan-域名.{txt,png}`（权限 600）。核对类型 Trojan、端口 443 或 8443、Peer/SNI 为域名，并保持证书校验开启。
+成功后输出 `trojan://密码@域名:端口?peer=域名&allowInsecure=0#域名`、终端二维码及 `/root/trojan-域名.{txt,png}`（权限 600）。核对类型 Trojan、端口 443 或 8443、Peer/SNI 为域名，并保持证书校验开启。
 
 输出前检查配置、systemd 主进程的实际监听端口、本机 HTTPS 回落页以及经临时 Trojan 客户端访问 Google `generate_204` 的 HTTP 204。回落页仅监听于 `127.0.0.1:18080`，由 Trojan 对外提供 TLS。应用 UDP 可经 Trojan 协议转发，客户端到服务器的外层仍为 TCP/TLS。
 
